@@ -418,3 +418,16 @@
         admin: admin,
     })
 )
+
+(define-public (extend-fund (fund-id uint) (additional-blocks uint))
+    (let ((fund-data (unwrap! (map-get? funds { fund-id: fund-id }) ERR-NOT-FOUND)))
+        (asserts! (is-eq tx-sender (get creator fund-data)) ERR-UNAUTHORIZED)
+        (asserts! (get is-active fund-data) ERR-FUND-INACTIVE)
+        (asserts! (> additional-blocks u0) ERR-INVALID-AMOUNT)
+        (asserts! (< burn-block-height (get expires-at fund-data)) ERR-FUND-EXPIRED)
+        (let ((new-expiry (+ (get expires-at fund-data) additional-blocks)))
+            (map-set funds { fund-id: fund-id } (merge fund-data { expires-at: new-expiry }))
+            (ok new-expiry)
+        )
+    )
+)
