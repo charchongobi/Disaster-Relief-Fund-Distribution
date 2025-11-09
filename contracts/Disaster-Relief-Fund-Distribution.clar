@@ -8,6 +8,9 @@
 (define-constant ERR-ALREADY-DISTRIBUTED (err u106))
 (define-constant ERR-NOT-ELIGIBLE (err u107))
 (define-constant ERR-FUND-EXPIRED (err u108))
+(define-constant ERR-FUND-STILL-ACTIVE (err u109))
+(define-constant ERR-NO-DONATIONS (err u110))
+(define-constant ERR-ALREADY-WITHDRAWN (err u111))
 
 (define-data-var next-fund-id uint u1)
 (define-data-var total-funds-created uint u0)
@@ -68,6 +71,17 @@
     {
         total-donated: uint,
         funds-supported: uint,
+    }
+)
+
+(define-map withdrawal-claims
+    {
+        fund-id: uint,
+        donor: principal,
+    }
+    {
+        withdrawn-amount: uint,
+        withdrawn-at: uint,
     }
 )
 
@@ -437,4 +451,91 @@
             (ok new-expiry)
         )
     )
+)
+
+(define-public (withdraw-donation (fund-id uint))
+    (let (
+            (fund-data (unwrap! (map-get? funds { fund-id: fund-id }) ERR-NOT-FOUND))
+            (donation-data (unwrap!
+                (map-get? donations {
+                    fund-id: fund-id,
+                    donor: tx-sender,
+                })
+                ERR-NO-DONATIONS
+            ))
+            (existing-withdrawal (map-get? withdrawal-claims {
+                fund-id: fund-id,
+                donor: tx-sender,
+            }))
+            (current-block burn-block-height)
+        )
+        (asserts!
+            (or
+                (not (get is-active fund-data))
+                (>= current-block (get expires-at fund-data))
+            )
+            ERR-FUND-STILL-ACTIVE
+        )
+        (asserts! (is-none existing-withdrawal) ERR-ALREADY-WITHDRAWN)
+        (let (
+                (donated-amount (get amount donation-data))
+                (fund-raised (get raised-amount fund-data))
+                (fund-distributed (get distributed-amount fund-data))
+                (available-balance (- fund-raised fund-distributed))
+                (refund-ratio (if (> fund-raised u0)
+                    (/ (* donated-amount u1000000) fund-raised)
+                    u0
+                ))
+                (refund-amount (/ (* available-balance refund-ratio) u1000000))
+            )
+            (asserts! (> refund-amount u0) ERR-INVALID-AMOUNT)
+            (try! (as-contract (stx-transfer? refund-amount tx-sender tx-sender)))
+            (map-set withdrawal-claims {
+                fund-id: fund-id,
+                donor: tx-sender,
+            } {
+                withdrawn-amount: refund-amount,
+                withdrawn-at: current-block,
+            })
+            (ok refund-amount)
+        )
+    )
+)
+
+(define-read-only (calculate-refund-amount
+        (fund-id uint)
+        (donor principal)
+    )
+    (match (map-get? funds { fund-id: fund-id })
+        fund-data (match (map-get? donations {
+            fund-id: fund-id,
+            donor: donor,
+        })
+            donation-data (let (
+                    (donated-amount (get amount donation-data))
+                    (fund-raised (get raised-amount fund-data))
+                    (fund-distributed (get distributed-amount fund-data))
+                    (available-balance (- fund-raised fund-distributed))
+                    (refund-ratio (if (> fund-raised u0)
+                        (/ (* donated-amount u1000000) fund-raised)
+                        u0
+                    ))
+                    (refund-amount (/ (* available-balance refund-ratio) u1000000))
+                )
+                (ok refund-amount)
+            )
+            ERR-NO-DONATIONS
+        )
+        ERR-NOT-FOUND
+    )
+)
+
+(define-read-only (get-withdrawal-details
+        (fund-id uint)
+        (donor principal)
+    )
+    (map-get? withdrawal-claims {
+        fund-id: fund-id,
+        donor: donor,
+    })
 )
